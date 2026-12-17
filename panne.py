@@ -1,4 +1,5 @@
 import io
+from collections import Counter
 import unicodedata
 
 import numpy as np
@@ -15,22 +16,44 @@ def extract(data):
     passages = []
     skipped = 0
     for page, obj in enumerate(pdf.pages, 1):
-        text = " ".join((obj.extract_text() or "").split())
-        if not text:
+        spans = []
+
+        def record(t, cm, tm, font, size):
+            if t.strip():
+                spans.append((t.strip(), size))
+
+        raw = obj.extract_text(visitor_text=record) or ""
+        if not raw.strip():
             skipped += 1
-        start = 0
-        while start < len(text):
-            end = start + 600
-            if end >= len(text):
-                passages.append((page, text[start:]))
-                break
-            boundary = max(text.rfind(mark, start + 300, end) for mark in (". ", "। ", "? "))
-            if boundary >= 0:
-                end = boundary + 1
-            else:
-                end = max(start + 500, text.rfind(" ", start + 500, end))
-            passages.append((page, text[start:end]))
-            start = text.find(" ", end - 100, end) + 1 or end - 100
+            continue
+        sizes = Counter()
+        for fragment, size in spans:
+            sizes[size] += len(fragment)
+        body = max(sizes, key=sizes.get, default=0)
+        headings = {t for t, size in spans if size > body * 1.15 and len(t) < 100}
+        sections = []
+        for line in raw.splitlines():
+            if line.strip() in headings or not sections:
+                sections.append([])
+            sections[-1].append(line)
+        for section in sections:
+            text = " ".join(" ".join(section).split())
+            if section[0].strip() in headings:
+                title = " ".join(section[0].split())
+                text = title + "\n" + text[len(title):].strip()
+            start = 0
+            while start < len(text):
+                end = start + 600
+                if end >= len(text):
+                    passages.append((page, text[start:]))
+                    break
+                boundary = max(text.rfind(mark, start + 300, end) for mark in (". ", "। ", "? "))
+                if boundary >= 0:
+                    end = boundary + 1
+                else:
+                    end = max(start + 500, text.rfind(" ", start + 500, end))
+                passages.append((page, text[start:end]))
+                start = text.find(" ", end - 100, end) + 1 or end - 100
     if not passages:
         raise ValueError("No readable text. Choose a PDF with selectable text.")
     return passages, skipped
@@ -57,17 +80,26 @@ def embed(text, key, cache):
     return cache[text]
 
 
-STOP = set("a an the is are do does i to of in on what how where when who for can will be my and about".split())
+STOP = set("a an the is it are do does i to of in on what how where when who for can will be my and about".split())
 
 
 def words(text):
     s = unicodedata.normalize("NFC", text.casefold())
     tokens = "".join(c if c.isalnum() or unicodedata.category(c).startswith("M")
                        else " " for c in s).split()
-    return [w for w in tokens if w not in STOP]
+    return [w[:-1] if w.isascii() and w.endswith("s") and len(w) > 4 and not w.endswith(("ss", "us", "is")) else w
+            for w in tokens if w not in STOP]
 
 
 def search(passages, question, key="", cache=None):
+    # Resolve common contest terminology against headings present in this PDF.
+    terms = set(words(question))
+    if terms & {"win", "winning", "winner"} and terms & {"rule", "criteria", "decided", "chosen"}:
+        for _, passage in passages:
+            title, sep, _ = passage.partition("\n")
+            if sep and set(words(title)) & {"judging", "judged", "scoring", "evaluation"}:
+                question = title
+                break
     if key:
         cache = {} if cache is None else cache
         q = embed(question, key, cache)
@@ -84,7 +116,9 @@ def search(passages, question, key="", cache=None):
             phrase = " " + " ".join(terms) + " "
             exact = phrase in " " + " ".join(tokens) + " "
             density = sum(tokens.count(t) for t in set(terms))
-            scores.append(coverage + 0.2 * exact + min(density, 8) * 0.005)
+            title, sep, _ = text.partition("\n")
+            title_match = bool(sep and set(terms) & set(words(title)))
+            scores.append(coverage + 0.2 * exact + 0.1 * title_match / max(1, len(words(title))) + min(density, 8) * 0.005)
         cutoff = 0.5
     return [passages[i] for i in np.argsort(-np.array(scores), kind="stable")
             if scores[i] >= cutoff][:3]

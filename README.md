@@ -16,6 +16,8 @@ Use Python 3.12 in the extracted project folder.
 On Windows PowerShell activate with `.venv\Scripts\Activate.ps1`.
 Upload a PDF, enter a question and select **Find passages**.
 
+Larger text can mark section boundaries. For English questions about winning rules, Panne uses a detected judging or evaluation heading as the search query in both modes. This heuristic may miss unformatted headings or choose an unrelated evaluation section.
+
 Offline search matches keywords and prefers exact phrases. For multilingual
 search enter your team key in the app or set `PARAM_API_KEY` in a local
 `.env` file. Keep that file private.
@@ -34,8 +36,8 @@ Offline mode makes no model calls. No text generation or OCR.
 ## Evaluation
 
 Streamlit upload and offline search on the four-page Embeddathon 2026 brief
-produced 17 passages. After tuning on these examples, all three top results
-contained the answer (first prize p. 4, submissions close p. 3, eligibility
+produced 23 passages. After tuning on these examples, all four top results
+contained the answer (winning rules p. 4, first prize p. 4, submissions close p. 3, eligibility
 p. 2). A weather forecast query returned no match. This small development
 check does not measure general accuracy.
 

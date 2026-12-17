@@ -24,3 +24,10 @@ class SearchTests(unittest.TestCase):
         pages = [(1, "परीक्षा की तारीख"), (2, "शुल्क")]
         self.assertEqual(search(pages, "परीक्षा"), pages[:1])
         self.assertFalse(search(pages, "weather"))
+
+    def test_contest_questions(self):
+        pages = [(1, "Prizes\nWinner receives ₹5,000."),
+                 (2, "Judging criteria\nDesign and usability count equally."),
+                 (3, "Prize money\nPrize payments are made by bank transfer.")]
+        self.assertEqual(search(pages, "What are the winning rules?")[0], pages[1])
+        self.assertEqual(search(pages, "What is the first prize?")[0], pages[0])
