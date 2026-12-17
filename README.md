@@ -1,0 +1,44 @@
+# Panne
+
+Search a text PDF and read up to three matching passages with page numbers.
+Scanned pages without text are skipped. The original language is preserved.
+Extraction can change whitespace, reading order or characters in unusual fonts.
+
+## Run locally
+
+Use Python 3.12 in the extracted project folder.
+
+    python -m venv .venv
+    source .venv/bin/activate
+    python -m pip install -r requirements.txt
+    python -m streamlit run app.py
+
+On Windows PowerShell activate with `.venv\Scripts\Activate.ps1`.
+Upload a PDF, enter a question and select **Find passages**.
+
+Offline search matches keywords and prefers exact phrases. For multilingual
+search enter your team key in the app or set `PARAM_API_KEY` in a local
+`.env` file. Keep that file private.
+
+## Model calls
+
+With multilingual search enabled, the first search sends the question and
+each distinct passage (up to 600 characters each) separately to
+`POST https://api-3cf4b59f.bharatgen.com/v1/embeddings` using
+`param2-embedding`, following BharatGen's Param Embeddings Lab.
+Further searches send only uncached text for the current document and session.
+Large PDFs can take many requests. Cosine similarity ranks passages locally.
+The 0.4 cutoff is provisional. A match may mention the topic without answering.
+Offline mode makes no model calls. No text generation or OCR.
+
+## Evaluation
+
+Streamlit upload and offline search on the four-page Embeddathon 2026 brief
+produced 17 passages. After tuning on these examples, all three top results
+contained the answer (first prize p. 4, submissions close p. 3, eligibility
+p. 2). A weather forecast query returned no match. This small development
+check does not measure general accuracy.
+
+Run `python -m unittest` for keyword and simulated embedding checks.
+Live Param quality remains unverified. With a key, try “पहला पुरस्कार कितना है?”
+and check for ₹1,00,000 on page 4.
