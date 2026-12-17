@@ -2,6 +2,7 @@ import io
 import re
 import unicodedata
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import numpy as np
 import requests
@@ -142,25 +143,72 @@ def extract(data):
     return passages, skipped
 
 
+def request_vectors(texts, key):
+    batch = len(texts) > 1
+    try:
+        response = requests.post(URL, headers={"Authorization": f"Bearer {key}"},
+                                 json={"model": "param2-embedding", "input": texts if batch else texts[0]},
+                                 timeout=60, allow_redirects=False)
+    except requests.RequestException:
+        raise ValueError("Could not reach Param. Check your connection and retry.") from None
+    if batch and response.status_code in (400, 413, 422):
+        return None
+    if response.status_code != 200:
+        raise ValueError(f"Param returned HTTP {response.status_code}. Check your key or retry later.")
+    try:
+        rows = response.json()["data"]
+        if len(rows) != len(texts):
+            raise ValueError
+        # Use the API's indices, since responses may arrive out of order.
+        if batch:
+            rows = sorted(rows, key=lambda row: row["index"])
+            if [row["index"] for row in rows] != list(range(len(texts))):
+                raise ValueError
+        vectors = np.asarray([row["embedding"] for row in rows], dtype=float)
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True) if vectors.ndim == 2 else None
+        if norms is None or not np.isfinite(norms).all() or (norms == 0).any():
+            raise ValueError
+        return vectors / norms
+    except (KeyError, ValueError, TypeError, IndexError):
+        if batch:
+            return None
+        raise ValueError("Param returned an invalid embedding.") from None
+
+
 def embed(text, key, cache):
     if text not in cache:
-        try:
-            response = requests.post(URL, headers={"Authorization": f"Bearer {key}"},
-                                     json={"model": "param2-embedding", "input": text},
-                                     timeout=60, allow_redirects=False)
-        except requests.RequestException:
-            raise ValueError("Could not reach Param. Check your connection and retry.") from None
-        if response.status_code != 200:
-            raise ValueError(f"Param returned HTTP {response.status_code}. Check your key or retry later.")
-        try:
-            v = np.asarray(response.json()["data"][0]["embedding"], dtype=float)
-            norm = np.linalg.norm(v)
-            if v.ndim != 1 or not np.isfinite(norm) or norm == 0:
-                raise ValueError
-            cache[text] = v / norm
-        except (KeyError, ValueError, TypeError, IndexError):
-            raise ValueError("Param returned an invalid embedding.") from None
+        cache[text] = request_vectors([text], key)[0]
     return cache[text]
+
+
+def prepare(texts, key, cache, progress=None):
+    missing = list(dict.fromkeys(t for t in texts if t not in cache))
+    total = len(missing)
+    if not total:
+        return
+    if progress:
+        progress(0, total)
+    done = 0
+    while total >= 4 and done < total and cache.get(None, True):
+        batch = missing[done:done + 12]
+        vectors = request_vectors(batch, key)
+        if vectors is None:
+            cache[None] = False  # Only probe batch support once per document.
+            break
+        cache.update(zip(batch, vectors))
+        done += len(batch)
+        if progress:
+            progress(done, total)
+    # Bound both concurrent and queued work if the API only accepts single inputs.
+    if done < total:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            while done < total:
+                jobs = {pool.submit(request_vectors, [t], key): t for t in missing[done:done + 3]}
+                for job in as_completed(jobs):
+                    cache[jobs[job]] = job.result()[0]
+                    done += 1
+                    if progress:
+                        progress(done, total)
 
 
 STOP = set("a an the is it are do does i to of in on what how where when who for can will be my and about".split())
@@ -181,7 +229,7 @@ def search_query(passages, question):
     if terms & {"problem", "challenge", "issue"} and terms <= {
         "problem", "challenge", "issue", "main", "central", "primary", "research", "core",
         "paper", "study", "report", "work", "thesis", "document", "article", "project",
-        "this", "that", "by", "solve", "solved", "address", "addressed", "being", "statement",
+        "this", "that", "by", "solve", "solved", "address", "addressed", "being", "statement", "based",
     }:
         for _, passage in passages:
             title, _, body = passage.partition("\n")
@@ -199,7 +247,7 @@ def search_query(passages, question):
     return question
 
 
-def search(passages, question, key="", cache=None):
+def search(passages, question, key="", cache=None, progress=None):
     query = search_query(passages, question)
     if query != question:
         passages = [(page, text) for page, text in passages if text.startswith(query + "\n")]
@@ -207,7 +255,8 @@ def search(passages, question, key="", cache=None):
     if key:
         cache = {} if cache is None else cache
         q = embed(question, key, cache)
-        scores = [float(embed(t, key, cache) @ q) for _, t in passages]
+        prepare([t for _, t in passages], key, cache, progress)
+        scores = [float(cache[t] @ q) for _, t in passages]
         cutoff = 0.4
     else:
         terms = words(question)
@@ -262,7 +311,8 @@ def answer_span(text, question, key="", cache=None):
             spans = [(spans[i][0], spans[j - 1][1]) for i, j in zip(cuts, cuts[1:])]
         cache = {} if cache is None else cache
         q = embed(question, key, cache)
-        scores = [float(embed(text[a:b], key, cache) @ q) for a, b in spans]
+        prepare([text[a:b] for a, b in spans], key, cache)
+        scores = [float(cache[text[a:b]] @ q) for a, b in spans]
         return spans[int(np.argmax(scores))]
 
     def match(span):

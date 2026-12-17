@@ -8,7 +8,7 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from panne import answer_span, extract, search, search_query
-from preview import render_page
+from time import perf_counter
 
 
 def illustration(filename):
@@ -24,10 +24,11 @@ def marked_passage(text, span):
             + "</mark>" + escape(text[end:]))
 
 
-@st.dialog("Source page", width="large")
-def enlarge(image, number):
-    st.caption(f"Page {number}")
-    st.image(image, width="stretch")
+def duration(seconds):
+    if seconds < 1:
+        return f"{max(1, round(seconds * 1000))} ms"
+    minutes, seconds = divmod(round(seconds, 1), 60)
+    return f"{int(minutes)} min {seconds:.1f} s" if minutes else f"{seconds:.1f} s"
 
 
 load_dotenv()
@@ -36,7 +37,6 @@ st.html("""
 <style>
 .stApp {background:#f8f8fc;color:#202344}
 .block-container {max-width:862px;padding:3.6rem 1.35rem}
-.block-container:has(.st-key-document) {max-width:1100px}
 header[data-testid="stHeader"] {background:transparent}
 .brand {display:flex;gap:10px;align-items:center;font: bold 32px Georgia;letter-spacing:-1.4px}
 .hero {position:relative;overflow:hidden;border-radius:23px;background:#e6e7ff;
@@ -59,9 +59,6 @@ header[data-testid="stHeader"] {background:transparent}
  margin:21px 0 3px;padding:0 0 0 18px;font:19px/1.65 Georgia,serif;color:#262847}
 .answer mark {background:#ffebac;color:#272039;border-radius:3px;padding:2px 0;
  box-decoration-break:clone;-webkit-box-decoration-break:clone}
-.st-key-source {background:white;border:1px solid #dedff1;border-radius:18px;padding:16px}
-.st-key-source img {border:1px solid #e6e6f1;border-radius:6px}
-.source-title {color:#5545bf;font-weight:600;font-size:14px}
 @media(max-width:620px){.hero{padding:26px 22px}.hero img{display:none}
 .answer{padding:18px}.brand{font-size:26px}}
 </style>
@@ -83,7 +80,7 @@ state = st.session_state
 if "doc" not in state:
     st.html(f"""
     <div class="hero"><strong>Ask your PDF.<br><em>Find the page.</em></strong>
-    <p>Ask a question and see the highlighted answer alongside the original page.</p>
+    <p>Ask a question and see the highlighted answer with its page number.</p>
     <img src="{illustration('document.svg')}" alt=""></div>""")
 
 pdf = st.file_uploader("Upload a PDF", type=["pdf"], label_visibility="collapsed")
@@ -121,23 +118,33 @@ if submit:
     if not question:
         st.warning("Enter a question first.")
     else:
+        started = perf_counter()
+        status = st.empty()
         try:
-            with st.spinner("Finding the closest passage…"):
-                hits = search(doc["passages"], question, key, doc["cache"])
+            with st.spinner("Searching…", show_time=True):
+                hits = search(doc["passages"], question, key, doc["cache"],
+                              progress=lambda done, total: status.progress(
+                                  done / total, text=f"Preparing passages · {done} of {total}"))
+                status.empty()
                 span = (0, 0)
                 if hits:
+                    if key:
+                        status.caption("Selecting the supporting sentence…")
                     query = search_query(doc["passages"], question)
                     try:
                         span = answer_span(hits[0][1], query, key, doc["cache"])
                     except ValueError:
                         # A failed sentence request should not hide a good passage.
                         st.warning("Sentence highlighting is unavailable. Showing the original passage.")
-                doc["result"] = (mode, question, hits, span)
+                doc["result"] = (mode, question, hits, span, perf_counter() - started)
         except ValueError as e:
-            st.error(str(e))
+            st.error(f"{e} · Stopped after {duration(perf_counter() - started)}")
+        finally:
+            status.empty()
 
 if doc.get("result", ())[:2] == (mode, question):
-    hits, span = doc["result"][2:]
+    hits, span, elapsed = doc["result"][2:]
+    st.caption(f"Search time · {duration(elapsed)}")
     if not hits:
         st.info("No relevant passage found. Try different words from the document.")
         st.stop()
@@ -146,28 +153,13 @@ if doc.get("result", ())[:2] == (mode, question):
     compact = len(passage) > 320 and 0 < end - start < len(passage) - 50
     quote = marked_passage(passage, span)
     focus = f"<mark>{escape(passage[start:end])}</mark>" if compact else quote
-    answer, source = st.columns([1.12, 1], gap="medium")
-    with answer:
-        st.html(f"""<article class="answer"><header>Best match<span>Page {page}</span></header>
-        <blockquote dir="auto">{focus}</blockquote></article>""")
-        if compact:
-            with st.expander("Full passage"):
-                st.html(f'<div dir="auto" style="white-space:pre-wrap;overflow-wrap:anywhere">{quote}</div>')
-        if len(hits) > 1:
-            with st.expander("Other matches"):
-                for other_page, other_text in hits[1:]:
-                    st.caption(f"Page {other_page}")
-                    st.text(other_text)
-    with source, st.container(key="source"):
-        try:
-            if doc.get("preview", (None,))[0] != page:
-                doc["preview"] = (page, render_page(data, page))
-            image = doc["preview"][1]
-        except ValueError:
-            st.info(f"Preview unavailable. Open page {page} in your PDF.")
-        else:
-            with st.container(horizontal=True, vertical_alignment="center"):
-                st.html(f'<div class="source-title">Source · Page {page}</div>')
-                if st.button("Enlarge", icon=":material/open_in_full:"):
-                    enlarge(image, page)
-            st.image(image, width="stretch")
+    st.html(f"""<article class="answer"><header>Best match<span>Page {page}</span></header>
+    <blockquote dir="auto">{focus}</blockquote></article>""")
+    if compact:
+        with st.expander("Full passage"):
+            st.html(f'<div dir="auto" style="white-space:pre-wrap;overflow-wrap:anywhere">{quote}</div>')
+    if len(hits) > 1:
+        with st.expander("Other matches"):
+            for other_page, other_text in hits[1:]:
+                st.caption(f"Page {other_page}")
+                st.text(other_text)

@@ -120,3 +120,54 @@ class SearchTests(unittest.TestCase):
                  (3, "Prize money\nPrize payments are made by bank transfer.")]
         self.assertEqual(search(pages, "What are the winning rules?")[0], pages[1])
         self.assertEqual(search(pages, "What is the first prize?")[0], pages[0])
+
+class LargePaperTests(unittest.TestCase):
+    @patch("panne.requests.post")
+    def test_batches_preserve_page_order_and_cache(self, post):
+        def respond(*args, **kwargs):
+            texts = kwargs["json"]["input"]
+            if isinstance(texts, str):
+                texts = [texts]
+            rows = [{"index": i, "embedding": [1, 0] if t in ("question", "target") else [0, 1]}
+                    for i, t in enumerate(texts)]
+            response = Mock(status_code=200)
+            response.json.return_value = {"data": rows[::-1]}
+            return response
+
+        post.side_effect = respond
+        passages = [(i, str(i)) for i in range(1, 146)] + [(146, "target")]
+        updates = []
+        cache = {}
+        for _ in range(2):
+            hits = search(passages, "question", "dummy", cache,
+                          progress=lambda done, total: updates.append((done, total)))
+            self.assertEqual(hits, [(146, "target")])
+        self.assertEqual(updates[-1], (146, 146))
+        self.assertEqual(post.call_count, 14)
+
+    @patch("panne.requests.post")
+    def test_batch_rejection_recovers_and_reuses_vectors(self, post):
+        def respond(*args, **kwargs):
+            text = kwargs["json"]["input"]
+            if isinstance(text, list):
+                return Mock(status_code=422)
+            response = Mock(status_code=200)
+            response.json.return_value = {"data": [{"embedding": [0, 1] if text == "other" else [1, 0]}]}
+            return response
+
+        post.side_effect = respond
+        cache = {}
+        passages = [(i, str(i)) for i in range(5)]
+        self.assertTrue(search(passages, "query", "dummy", cache))
+        self.assertFalse(search(passages, "other", "dummy", cache))
+        self.assertEqual(post.call_count, 8)
+
+    @patch("panne.requests.post")
+    def test_report_question_skips_irrelevant_pages(self, post):
+        post.return_value.status_code = 200
+        post.return_value.json.return_value = {"data": [{"embedding": [1, 0]}]}
+        paper = [(i, f"Other passage {i}") for i in range(1, 146)]
+        paper.append((146, "3.2 Problem statement\nCommuters miss their buses."))
+        q = "What is the main problem statement the report is based on?"
+        self.assertEqual(search(paper, q, "dummy"), [paper[-1]])
+        self.assertEqual(post.call_count, 2)
