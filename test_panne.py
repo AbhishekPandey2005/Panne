@@ -2,7 +2,46 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from panne import answer_span, extract, page_text, search
+from panne import answer_span, content_lines, extract, page_text, search, search_query
+
+
+class PaperTests(unittest.TestCase):
+    question = "What is the main problem solved in this paper?"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.passages, _ = extract(Path(__file__).with_name("test_paper.pdf").read_bytes())
+
+    def test_body_and_citation_instead_of_contents(self):
+        pages = {page for page, _ in self.passages}
+        self.assertTrue(pages.isdisjoint({2, 3, 6}))  # contents, continuation, chapter cover
+        page, text = search(self.passages, self.question)[0]
+        self.assertEqual(page, 8)  # printed page 5
+        start, end = answer_span(text, search_query(self.passages, self.question))
+        self.assertEqual(text[start:end],
+                         "Rural bus passengers miss connecting services when feeder buses arrive late.")
+
+    @patch("panne.requests.post")
+    def test_param_never_receives_contents(self, post):
+        post.return_value.status_code = 200
+        post.return_value.json.return_value = {"data": [{"embedding": [1, 0]}]}
+        # The simulated model gives everything the same score, including any distracting titles.
+        hits = search(self.passages, self.question, "dummy")
+        self.assertEqual(hits[0][0], 8)
+        sent = [call.kwargs["json"]["input"] for call in post.call_args_list]
+        self.assertTrue(any("Rural bus passengers" in text for text in sent))
+        self.assertFalse(any(". . . ." in text for text in sent))
+
+    def test_mixed_content_and_ordinary_rows(self):
+        text = "Contents\n1    Routes    4\n3.2 Problem statement......5\nSummary\nBuses arrive late."
+        self.assertEqual(content_lines(text), ["Summary", "Buses arrive late."])
+        table = "Standard    500\nPremium    700\nExpress    800"
+        self.assertEqual(content_lines(table), table.splitlines())
+        self.assertEqual(content_lines("Seats:\n20"), ["Seats:", "20"])
+
+    def test_specific_question_is_not_redirected(self):
+        question = "What problem is solved by express buses?"
+        self.assertEqual(search_query(self.passages, question), question)
 
 
 class ExtractionTests(unittest.TestCase):

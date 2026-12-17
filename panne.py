@@ -9,6 +9,44 @@ from pypdf import PdfReader
 
 URL = "https://api-3cf4b59f.bharatgen.com/v1/embeddings"
 
+# Contents pages often continue without repeating the "Contents" heading.
+_LEADER = re.compile(r"(?:(?:[.·․]\s*){4,}|(?:…\s*){2,})(?:\d+|[ivxlcdm]+)?$", re.I)
+_CONTENTS = re.compile(r"(?:table of contents|contents|list of (?:figures|tables))", re.I)
+_NUMBERED = re.compile(r"^(?:\d+\.)+\d+\.?\s+[^\W\d_]")
+_PAGE_NUMBER = re.compile(r"(?:page\s+)?(?:\d+|[ivx]+)(?:\s+(?:of|/)\s+\d+)?", re.I)
+
+
+def content_lines(text):
+    """Remove navigation rows before they can be joined to prose or split across chunks."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return []
+    # Keep numbers inside a page, e.g. values in a table.
+    if _PAGE_NUMBER.fullmatch(lines[-1]) and (len(lines) == 1 or not lines[-2].endswith(":")):
+        lines.pop()
+    if lines and _PAGE_NUMBER.fullmatch(lines[0]):
+        lines.pop(0)
+    leaders = sum(bool(_LEADER.search(line)) for line in lines)
+    index = any(_CONTENTS.fullmatch(line) for line in lines[:2])
+    # Also detect undotted, numbered contents on continuation pages.
+    entries = [bool(re.match(r"^\d+(?:\.\d+)*\.?\s+\D.+\s+\d+$", line))
+               for line in lines]
+    dense = sum(entries) >= max(4, .75 * len(lines))
+    index = index or leaders >= 2 or (dense and any(_NUMBERED.match(line) for line in lines))
+    kept = []
+    for line, entry in zip(lines, entries):
+        if _LEADER.search(line) or _CONTENTS.fullmatch(line):
+            continue
+        if index and (entry or re.search(r"\s{3,}(?:\d+|[ivxlcdm]+)$", line, re.I)):
+            continue
+        kept.append(line)
+    return kept
+
+
+def numbered_heading(line):
+    return (len(line) < 100 and bool(_NUMBERED.match(line))
+            and not line.endswith((".", "?", "!", "।")))
+
 
 def page_text(page, plain):
     """Recover spacing from glyph positions without dropping or reordering text."""
@@ -67,12 +105,24 @@ def extract(data):
             sizes[size] += len(fragment)
         body = max(sizes, key=sizes.get, default=0)
         headings = {t for t, size in spans if size > body * 1.15 and len(t) < 100}
+        lines = content_lines(page_text(obj, raw))
+        headings.update(line for line in lines if numbered_heading(line))
+        if not lines:
+            continue
+        if len(lines) <= 2 and re.fullmatch(r"chapter\s+[\divxlcdm]+", lines[0], re.I):
+            continue
+        if len(lines) == 1 and re.fullmatch(
+                r"(?:[\d.]+\s+)?(?:abstract|introduction|problem statement|results?(?: and analysis)?"
+                r"|conclusions?|references|bibliography)", lines[0], re.I):
+            continue
         sections = []
-        for line in page_text(obj, raw).splitlines():
-            if line.strip() in headings or not sections:
+        for line in lines:
+            if line in headings or not sections:
                 sections.append([])
             sections[-1].append(line)
         for section in sections:
+            if len(section) == 1 and section[0] in headings:
+                continue
             text = format_section(section, headings)
             start = 0
             while start < len(text):
@@ -88,7 +138,7 @@ def extract(data):
                 passages.append((page, text[start:end]))
                 start = text.find(" ", end - 100, end) + 1 or end - 100
     if not passages:
-        raise ValueError("No readable text. Choose a PDF with selectable text.")
+        raise ValueError("No searchable passages found. Choose a PDF with selectable body text.")
     return passages, skipped
 
 
@@ -125,8 +175,22 @@ def words(text):
 
 
 def search_query(passages, question):
-    # Resolve common contest terminology against headings present in this PDF.
     terms = set(words(question))
+    # Route broad research questions to a section that actually has body text.
+    # Keep specific questions (e.g. "problem with battery life") intact.
+    if terms & {"problem", "challenge", "issue"} and terms <= {
+        "problem", "challenge", "issue", "main", "central", "primary", "research", "core",
+        "paper", "study", "report", "work", "thesis", "document", "article", "project",
+        "this", "that", "by", "solve", "solved", "address", "addressed", "being", "statement",
+    }:
+        for _, passage in passages:
+            title, _, body = passage.partition("\n")
+            name = " ".join(re.sub(r"^[\d.]+\s+", "", title).split()).rstrip(":")
+            if body.strip() and re.fullmatch(
+                r"(?:research |main |the )?problem(?: statement| definition| formulation| description)?"
+                r"|statement of the problem|research challenge", name, re.I
+            ):
+                return title
     if terms & {"win", "winning", "winner"} and terms & {"rule", "criteria", "decided", "chosen"}:
         for _, passage in passages:
             title, sep, _ = passage.partition("\n")
@@ -136,7 +200,10 @@ def search_query(passages, question):
 
 
 def search(passages, question, key="", cache=None):
-    question = search_query(passages, question)
+    query = search_query(passages, question)
+    if query != question:
+        passages = [(page, text) for page, text in passages if text.startswith(query + "\n")]
+    question = query
     if key:
         cache = {} if cache is None else cache
         q = embed(question, key, cache)
@@ -167,8 +234,8 @@ _BREAK = re.compile(r"\n+|(?<=[.!?।॥؟۔])\s+|(?<=[。！？])\s*")
 
 def sentence_spans(text):
     first, sep, rest = text.partition("\n")
-    heading = (sep and rest and len(first) <= 90 and "  " not in first
-               and not re.search(r"[:.!?।॥؟۔。！？\d]", first))
+    heading = (sep and rest and (numbered_heading(first) or
+               (len(first) <= 90 and "  " not in first and not re.search(r"[:.!?।॥؟۔。！？\d]", first))))
     start = len(first) + 1 if heading else 0
     spans = []
     for boundary in _BREAK.finditer(text, start):
