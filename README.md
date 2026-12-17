@@ -1,6 +1,6 @@
 # Panne
 
-Search a text PDF and read up to three matching passages with page numbers.
+Read the best passage and page number from a text PDF. Expand **Other matches** for up to two alternatives.
 Scanned pages without text are skipped. The original language is preserved.
 Extraction can change whitespace, reading order or characters in unusual fonts.
 
@@ -14,12 +14,12 @@ Use Python 3.12 in the extracted project folder.
     python -m streamlit run app.py
 
 On Windows PowerShell activate with `.venv\Scripts\Activate.ps1`.
-Upload a PDF, enter a question and select **Find passages**.
+Upload a PDF, enter a question and select **Find answer**.
 
 Larger text can mark section boundaries. For English questions about winning rules, Panne uses a detected judging or evaluation heading as the search query in both modes. This heuristic may miss unformatted headings or choose an unrelated evaluation section.
 
 Offline search matches keywords and prefers exact phrases. For multilingual
-search enter your team key in the app or set `PARAM_API_KEY` in a local
+search enter your team key under **Search settings** or set `PARAM_API_KEY` in a local
 `.env` file. Keep that file private.
 
 ## Model calls
