@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from panne import extract, page_text, search
+from panne import answer_span, extract, page_text, search
 
 
 class ExtractionTests(unittest.TestCase):
@@ -25,6 +25,37 @@ class ExtractionTests(unittest.TestCase):
 
 
 class SearchTests(unittest.TestCase):
+    def test_highlight_keeps_row_and_decimal(self):
+        passage = "Results\nFirst: 9.50 points\nSecond: 8.75 points"
+        start, end = answer_span(passage, "second")
+        self.assertEqual(passage[start:end], "Second: 8.75 points")
+
+    def test_highlight_uses_indic_sentence_boundaries(self):
+        passage = "प्रवेश निःशुल्क है। परीक्षा सोमवार को है। परिणाम जून में आएगा।"
+        start, end = answer_span(passage, "परीक्षा कब है?")
+        self.assertEqual(passage[start:end], "परीक्षा सोमवार को है।")
+
+    @patch("panne.requests.post")
+    def test_cross_language_highlight_reuses_query(self, post):
+        question = "परीक्षा कब है?"
+        passage = "The fee is waived. Exams start on Monday."
+        vectors = {question: [1, 0], passage: [1, 0],
+                   "The fee is waived.": [0, 1], "Exams start on Monday.": [1, 0]}
+
+        def respond(*args, **kwargs):
+            response = Mock(status_code=200)
+            vector = vectors[kwargs["json"]["input"]]
+            response.json.return_value = {"data": [{"embedding": vector}]}
+            return response
+
+        post.side_effect = respond
+        cache = {}
+        hits = search([(1, passage)], question, "dummy", cache)
+        for _ in range(2):
+            a, b = answer_span(hits[0][1], question, "dummy", cache)
+            self.assertEqual(passage[a:b], "Exams start on Monday.")
+        self.assertEqual(post.call_count, 4)
+
     @patch("panne.requests.post")
     def test_semantic_ranking_and_cache(self, post):
         vectors = {"कब": [1, 0], "fee": [1, 10], "date": [2, 0]}

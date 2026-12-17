@@ -32,7 +32,12 @@ def format_section(lines, headings):
         cells = re.split(r"\s{3,}", line.strip())
         row = "    ".join(" ".join(cell.split()) for cell in cells)
         is_prose = len(cells) == 1 and line.strip() not in headings
-        if in_paragraph and is_prose:
+        # A label or a row ending in a number/time often marks a list or table.
+        new_item = re.match(r"^(?:[•▪‣]|[^:]{1,40}:\s)", row)
+        end_of_row = rows and re.search(
+            r"\d(?:\s*[ap]\.?m\.?|\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*)?$",
+            rows[-1], re.I)
+        if in_paragraph and is_prose and not new_item and not end_of_row:
             rows[-1] += " " + row
         else:
             rows.append(row)
@@ -119,15 +124,19 @@ def words(text):
             for w in tokens if w not in STOP]
 
 
-def search(passages, question, key="", cache=None):
+def search_query(passages, question):
     # Resolve common contest terminology against headings present in this PDF.
     terms = set(words(question))
     if terms & {"win", "winning", "winner"} and terms & {"rule", "criteria", "decided", "chosen"}:
         for _, passage in passages:
             title, sep, _ = passage.partition("\n")
             if sep and set(words(title)) & {"judging", "judged", "scoring", "evaluation"}:
-                question = title
-                break
+                return title
+    return question
+
+
+def search(passages, question, key="", cache=None):
+    question = search_query(passages, question)
     if key:
         cache = {} if cache is None else cache
         q = embed(question, key, cache)
@@ -150,3 +159,48 @@ def search(passages, question, key="", cache=None):
         cutoff = 0.5
     return [passages[i] for i in np.argsort(-np.array(scores), kind="stable")
             if scores[i] >= cutoff][:3]
+
+
+# Keep source offsets so highlighting never rewrites the quoted text.
+_BREAK = re.compile(r"\n+|(?<=[.!?।॥؟۔])\s+|(?<=[。！？])\s*")
+
+
+def sentence_spans(text):
+    first, sep, rest = text.partition("\n")
+    heading = (sep and rest and len(first) <= 90 and "  " not in first
+               and not re.search(r"[:.!?।॥؟۔。！？\d]", first))
+    start = len(first) + 1 if heading else 0
+    spans = []
+    for boundary in _BREAK.finditer(text, start):
+        if boundary.start() > start:
+            spans.append((start, boundary.start()))
+        start = boundary.end()
+    if start < len(text):
+        spans.append((start, len(text)))
+    return spans
+
+
+def answer_span(text, question, key="", cache=None):
+    """Find the supporting sentence within the already selected passage."""
+    spans = sentence_spans(text)
+    if len(spans) <= 1:
+        return spans[0] if spans else (0, 0)
+    terms = words(question)
+    if terms and spans[0][0] and terms == words(text[:spans[0][0]]):
+        return spans[0]
+    if key:
+        # Group only when needed, with no more than eight new Param requests.
+        if len(spans) > 8:
+            cuts = [i * len(spans) // 8 for i in range(9)]
+            spans = [(spans[i][0], spans[j - 1][1]) for i, j in zip(cuts, cuts[1:])]
+        cache = {} if cache is None else cache
+        q = embed(question, key, cache)
+        scores = [float(embed(text[a:b], key, cache) @ q) for a, b in spans]
+        return spans[int(np.argmax(scores))]
+
+    def match(span):
+        tokens = words(text[span[0]:span[1]])
+        exact = bool(terms) and f" {' '.join(terms)} " in f" {' '.join(tokens)} "
+        return exact, len(set(terms).intersection(tokens))
+
+    return max(spans, key=match)

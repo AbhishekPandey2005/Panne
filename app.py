@@ -1,18 +1,42 @@
 import os
+from base64 import b64encode
 from hashlib import sha256
 from html import escape
+from pathlib import Path
 
 import streamlit as st
 from dotenv import load_dotenv
 
-from panne import extract, search
+from panne import answer_span, extract, search, search_query
+from preview import render_page
+
+
+def illustration(filename):
+    svg = Path(__file__).with_name(filename).read_bytes()
+    return "data:image/svg+xml;base64," + b64encode(svg).decode("ascii")
+
+
+def marked_passage(text, span):
+    start, end = span
+    if start == end:
+        return escape(text)
+    return (escape(text[:start]) + "<mark>" + escape(text[start:end])
+            + "</mark>" + escape(text[end:]))
+
+
+@st.dialog("Source page", width="large")
+def enlarge(image, number):
+    st.caption(f"Page {number}")
+    st.image(image, width="stretch")
+
 
 load_dotenv()
-st.set_page_config(page_title="Panne · Ask your PDF", page_icon="📖")
+st.set_page_config(page_title="Panne · Ask your PDF", page_icon="📖", layout="wide")
 st.html("""
 <style>
 .stApp {background:#f8f8fc;color:#202344}
 .block-container {max-width:862px;padding:3.6rem 1.35rem}
+.block-container:has(.st-key-document) {max-width:1100px}
 header[data-testid="stHeader"] {background:transparent}
 .brand {display:flex;gap:10px;align-items:center;font: bold 32px Georgia;letter-spacing:-1.4px}
 .hero {position:relative;overflow:hidden;border-radius:23px;background:#e6e7ff;
@@ -21,7 +45,7 @@ header[data-testid="stHeader"] {background:transparent}
  letter-spacing:-1.8px;color:#202344}
 .hero em {color:#5143c6}
 .hero p {margin:16px 0 0;color:#535679;line-height:1.55;max-width:370px}
-.hero svg {position:absolute;right:1%;top:4%;height:92%;width:35%}
+.hero img {position:absolute;right:1%;top:4%;height:92%;width:35%}
 [data-testid="stFileUploaderDropzone"] {background:white;border:1.5px dashed #aaa9d7;
  border-radius:16px;padding:24px}
 [data-testid="stForm"] {background:white;border:1px solid #dfdff0;border-radius:18px;padding:22px}
@@ -33,16 +57,18 @@ header[data-testid="stHeader"] {background:transparent}
 .answer span {background:#eeedff;border-radius:20px;padding:5px 13px}
 .answer blockquote {white-space:pre-wrap;border-left:3px solid #9387ef;
  margin:21px 0 3px;padding:0 0 0 18px;font:19px/1.65 Georgia,serif;color:#262847}
-@media(max-width:620px){.hero{padding:26px 22px}.hero svg{display:none}
+.answer mark {background:#ffebac;color:#272039;border-radius:3px;padding:2px 0;
+ box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.st-key-source {background:white;border:1px solid #dedff1;border-radius:18px;padding:16px}
+.st-key-source img {border:1px solid #e6e6f1;border-radius:6px}
+.source-title {color:#5545bf;font-weight:600;font-size:14px}
+@media(max-width:620px){.hero{padding:26px 22px}.hero img{display:none}
 .answer{padding:18px}.brand{font-size:26px}}
 </style>
 """)
 
 with st.container(horizontal=True, vertical_alignment="center"):
-    st.html("""<div class="brand"><svg width="37" height="37" viewBox="0 0 40 40" aria-hidden="true">
-    <rect width="40" height="40" rx="11" fill="#5646ce"/>
-    <path fill="#fff" d="M7 10q7 0 12 4v18q-5-4-12-4z"/>
-    <path fill="#c5c3ff" d="M33 10q-7 0-12 4v18q5-4 12-4z"/></svg>Panne</div>""")
+    st.html(f"""<div class="brand"><img src="{illustration('book.svg')}" alt="">Panne</div>""")
     with st.popover("Search settings", icon=":material/tune:"):
         key = os.getenv("PARAM_API_KEY", "").strip()
         if not key:
@@ -55,24 +81,10 @@ with st.container(horizontal=True, vertical_alignment="center"):
 
 state = st.session_state
 if "doc" not in state:
-    st.html("""
+    st.html(f"""
     <div class="hero"><strong>Ask your PDF.<br><em>Find the page.</em></strong>
-    <p>Upload a document and ask a question. Read the original words with the page number alongside.</p>
-    <svg viewBox="0 0 260 230" aria-hidden="true">
-    <circle cx="130" cy="115" r="99" fill="#d5d5ff"/>
-    <g stroke="#302977" stroke-width="2.5" stroke-linejoin="round">
-    <rect x="51" y="36" width="132" height="164" rx="9" fill="#8c82eb" transform="rotate(-12 117 118)"/>
-    <g transform="rotate(8 138 110)">
-    <rect x="71" y="23" width="132" height="170" rx="9" fill="#fffefa"/>
-    <path d="M157 23v45l13-9 13 9V23Z" fill="#ffad77"/>
-    <path d="M91 56h46M91 79h90M91 94h74M91 140h92M91 155h53" stroke="#9996c7" stroke-width="5" stroke-linecap="round"/>
-    <path d="M89 116h86" stroke="#ffd18c" stroke-width="13"/>
-    <path d="M91 116h80" stroke-width="4"/></g>
-    <path d="M190 153l39 43" stroke-width="18" stroke-linecap="round"/>
-    <circle cx="165" cy="128" r="43" fill="#fff" fill-opacity=".3" stroke-width="8"/>
-    <path d="M138 121q3-12 15-17" fill="none" stroke="white" stroke-width="6" stroke-linecap="round"/>
-    <path d="M36 25q0 17-14 17 14 0 14 17 0-17 14-17-14 0-14-17Z" fill="#ffad77"/>
-    </g></svg></div>""")
+    <p>Ask a question and see the highlighted answer alongside the original page.</p>
+    <img src="{illustration('document.svg')}" alt=""></div>""")
 
 pdf = st.file_uploader("Upload a PDF", type=["pdf"], label_visibility="collapsed")
 mode = "Multilingual · Param" if key else "Offline · Keyword search"
@@ -97,8 +109,9 @@ if state.get("doc", {}).get("id") != identity:
     st.rerun()
 
 doc = state.doc
-st.caption(f"{mode}   •   {len(doc['passages'])} passages" +
-           (f"   •   {doc['skipped']} pages without text skipped" if doc["skipped"] else ""))
+with st.container(key="document"):
+    st.caption(f"{mode}   •   {len(doc['passages'])} passages" +
+               (f"   •   {doc['skipped']} pages without text skipped" if doc["skipped"] else ""))
 with st.form("search"):
     question = st.text_input("Ask your PDF", placeholder="What would you like to know?",
                              key=f"question-{identity}").strip()
@@ -110,20 +123,51 @@ if submit:
     else:
         try:
             with st.spinner("Finding the closest passage…"):
-                doc["result"] = (mode, question, search(doc["passages"], question, key, doc["cache"]))
+                hits = search(doc["passages"], question, key, doc["cache"])
+                span = (0, 0)
+                if hits:
+                    query = search_query(doc["passages"], question)
+                    try:
+                        span = answer_span(hits[0][1], query, key, doc["cache"])
+                    except ValueError:
+                        # A failed sentence request should not hide a good passage.
+                        st.warning("Sentence highlighting is unavailable. Showing the original passage.")
+                doc["result"] = (mode, question, hits, span)
         except ValueError as e:
             st.error(str(e))
 
 if doc.get("result", ())[:2] == (mode, question):
-    hits = doc["result"][2]
+    hits, span = doc["result"][2:]
     if not hits:
         st.info("No relevant passage found. Try different words from the document.")
         st.stop()
     page, passage = hits[0]
-    st.html(f"""<article class="answer"><header>Best match<span>Page {page}</span></header>
-    <blockquote dir="auto">{escape(passage)}</blockquote></article>""")
-    if len(hits) > 1:
-        with st.expander("Other matches"):
-            for page, passage in hits[1:]:
-                st.caption(f"Page {page}")
-                st.text(passage)
+    start, end = span
+    compact = len(passage) > 320 and 0 < end - start < len(passage) - 50
+    quote = marked_passage(passage, span)
+    focus = f"<mark>{escape(passage[start:end])}</mark>" if compact else quote
+    answer, source = st.columns([1.12, 1], gap="medium")
+    with answer:
+        st.html(f"""<article class="answer"><header>Best match<span>Page {page}</span></header>
+        <blockquote dir="auto">{focus}</blockquote></article>""")
+        if compact:
+            with st.expander("Full passage"):
+                st.html(f'<div dir="auto" style="white-space:pre-wrap;overflow-wrap:anywhere">{quote}</div>')
+        if len(hits) > 1:
+            with st.expander("Other matches"):
+                for other_page, other_text in hits[1:]:
+                    st.caption(f"Page {other_page}")
+                    st.text(other_text)
+    with source, st.container(key="source"):
+        try:
+            if doc.get("preview", (None,))[0] != page:
+                doc["preview"] = (page, render_page(data, page))
+            image = doc["preview"][1]
+        except ValueError:
+            st.info(f"Preview unavailable. Open page {page} in your PDF.")
+        else:
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.html(f'<div class="source-title">Source · Page {page}</div>')
+                if st.button("Enlarge", icon=":material/open_in_full:"):
+                    enlarge(image, page)
+            st.image(image, width="stretch")
