@@ -2,7 +2,9 @@
 
 Read the best passage and page number from a text PDF. Expand **Other matches** for up to two alternatives.
 Scanned pages without text are skipped. The original language is preserved.
-Extraction can change whitespace, reading order or characters in unusual fonts.
+Panne uses PDF text positions to recover spacing between columns and within words.
+If that would change the sequence of characters, it keeps the plain extraction.
+Complex layouts and unusual fonts can still cause spacing or reading order errors.
 
 ## Run locally
 
@@ -41,6 +43,7 @@ contained the answer (winning rules p. 4, first prize p. 4, submissions close p.
 p. 2). A weather forecast query returned no match. This small development
 check does not measure general accuracy.
 
-Run `python -m unittest` for keyword and simulated embedding checks.
+Run `python -m unittest` for PDF extraction, keyword and simulated embedding checks.
+`test_columns.pdf` is a synthetic résumé with fictional contact details.
 Live Param quality remains unverified. With a key, try “पहला पुरस्कार कितना है?”
 and check for ₹1,00,000 on page 4.

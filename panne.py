@@ -1,12 +1,43 @@
 import io
-from collections import Counter
+import re
 import unicodedata
+from collections import Counter
 
 import numpy as np
 import requests
 from pypdf import PdfReader
 
 URL = "https://api-3cf4b59f.bharatgen.com/v1/embeddings"
+
+
+def page_text(page, plain):
+    """Recover spacing from glyph positions without dropping or reordering text."""
+    try:
+        layout = page.extract_text(extraction_mode="layout", layout_mode_space_vertically=False)
+    except Exception:
+        # Unsupported fonts and malformed streams can fail only in layout mode.
+        return plain
+    if not layout or "".join(layout.split()) != "".join(plain.split()):
+        return plain
+    return layout
+
+
+def format_section(lines, headings):
+    rows = []
+    in_paragraph = False
+    for line in lines:
+        if not line.strip():
+            continue
+        # Preserve distinct fields in tables, but let ordinary paragraphs reflow.
+        cells = re.split(r"\s{3,}", line.strip())
+        row = "    ".join(" ".join(cell.split()) for cell in cells)
+        is_prose = len(cells) == 1 and line.strip() not in headings
+        if in_paragraph and is_prose:
+            rows[-1] += " " + row
+        else:
+            rows.append(row)
+        in_paragraph = is_prose
+    return "\n".join(rows)
 
 
 def extract(data):
@@ -32,15 +63,12 @@ def extract(data):
         body = max(sizes, key=sizes.get, default=0)
         headings = {t for t, size in spans if size > body * 1.15 and len(t) < 100}
         sections = []
-        for line in raw.splitlines():
+        for line in page_text(obj, raw).splitlines():
             if line.strip() in headings or not sections:
                 sections.append([])
             sections[-1].append(line)
         for section in sections:
-            text = " ".join(" ".join(section).split())
-            if section[0].strip() in headings:
-                title = " ".join(section[0].split())
-                text = title + "\n" + text[len(title):].strip()
+            text = format_section(section, headings)
             start = 0
             while start < len(text):
                 end = start + 600
