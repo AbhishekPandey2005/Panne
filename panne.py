@@ -49,6 +49,35 @@ def numbered_heading(line):
             and not line.endswith((".", "?", "!", "।")))
 
 
+_SECTION_PREFIX = re.compile(r"^(?:\d+(?:\.\d+)*[.)]?\s+)")
+_PROBLEM = re.compile(
+    r"(?:research |main |the )?problem(?: statement| definition| formulation| description)?"
+    r"|statement of the problem|research challenge", re.I)
+
+
+def section_name(line):
+    return " ".join(_SECTION_PREFIX.sub("", line).split()).rstrip(":")
+
+
+def looks_like_title(line):
+    name = section_name(line.strip())
+    return (bool(name) and len(name.split()) <= 7 and name[0].isupper()
+            and not re.search(r"[\d.!?।॥؟。:;@=]|\s{3,}", _SECTION_PREFIX.sub("", line.strip()))
+            and not line.rstrip().endswith(":"))
+
+
+def has_content(text):
+    """Reject bare headings and page numbers, retaining short facts and labelled values."""
+    text = text.strip()
+    if not text or _PAGE_NUMBER.fullmatch(text):
+        return False
+    if "\n" in text:
+        return True
+    if numbered_heading(text) or _PROBLEM.fullmatch(section_name(text)):
+        return False
+    return not looks_like_title(text)
+
+
 def page_text(page, plain):
     """Recover spacing from glyph positions without dropping or reordering text."""
     try:
@@ -107,7 +136,13 @@ def extract(data):
         body = max(sizes, key=sizes.get, default=0)
         headings = {t for t, size in spans if size > body * 1.15 and len(t) < 100}
         lines = content_lines(page_text(obj, raw))
-        headings.update(line for line in lines if numbered_heading(line))
+        headings.update(line for line in lines if numbered_heading(line)
+                        or _PROBLEM.fullmatch(section_name(line)))
+        # A heading may use the same font as the body or a smaller font than a chapter title.
+        for i, line in enumerate(lines[:-1]):
+            if (looks_like_title(line) and len(line.split()) <= 5
+                    and len(lines[i + 1].split()) >= 8 and lines[i + 1][0].isupper()):
+                headings.add(line)
         if not lines:
             continue
         if len(lines) <= 2 and re.fullmatch(r"chapter\s+[\divxlcdm]+", lines[0], re.I):
@@ -125,6 +160,8 @@ def extract(data):
             if len(section) == 1 and section[0] in headings:
                 continue
             text = format_section(section, headings)
+            if not has_content(text):
+                continue
             start = 0
             while start < len(text):
                 end = start + 600
@@ -211,7 +248,7 @@ def prepare(texts, key, cache, progress=None):
                         progress(done, total)
 
 
-STOP = set("a an the is it are do does i to of in on what how where when who for can will be my and about".split())
+STOP = set("a an the is it are do does i to of in on what how where when who for can will be my and about here this that please".split())
 
 
 def words(text):
@@ -233,11 +270,7 @@ def search_query(passages, question):
     }:
         for _, passage in passages:
             title, _, body = passage.partition("\n")
-            name = " ".join(re.sub(r"^[\d.]+\s+", "", title).split()).rstrip(":")
-            if body.strip() and re.fullmatch(
-                r"(?:research |main |the )?problem(?: statement| definition| formulation| description)?"
-                r"|statement of the problem|research challenge", name, re.I
-            ):
+            if body.strip() and _PROBLEM.fullmatch(section_name(title)):
                 return title
     if terms & {"win", "winning", "winner"} and terms & {"rule", "criteria", "decided", "chosen"}:
         for _, passage in passages:
@@ -247,34 +280,60 @@ def search_query(passages, question):
     return question
 
 
+def keyword_score(text, terms):
+    if not terms:
+        return 0.0
+    tokens = words(text)
+    unique = set(terms)
+    coverage = len(unique.intersection(tokens)) / len(unique)
+    exact = f" {' '.join(terms)} " in f" {' '.join(tokens)} "
+    title, sep, _ = text.partition("\n")
+    heading = words(title) if sep else []
+    title_match = len(unique.intersection(heading)) / max(1, len(heading))
+    density = sum(t in unique for t in tokens)
+    return coverage + 0.2 * exact + 0.1 * title_match + min(density, 8) * 0.005
+
+
 def search(passages, question, key="", cache=None, progress=None):
+    passages = [(page, text) for page, text in passages if has_content(text)]
     query = search_query(passages, question)
     if query != question:
         passages = [(page, text) for page, text in passages if text.startswith(query + "\n")]
-    question = query
+    if not passages:
+        return []
+    terms = words(query)
     if key:
         cache = {} if cache is None else cache
-        q = embed(question, key, cache)
+        q = embed(query, key, cache)
         prepare([t for _, t in passages], key, cache, progress)
-        scores = [float(cache[t] @ q) for _, t in passages]
-        cutoff = 0.4
-    else:
-        terms = words(question)
-        if not terms:
-            return []
-        scores = []
-        for _, text in passages:
-            tokens = words(text)
-            coverage = len(set(terms).intersection(tokens)) / len(set(terms))
-            phrase = " " + " ".join(terms) + " "
-            exact = phrase in " " + " ".join(tokens) + " "
-            density = sum(tokens.count(t) for t in set(terms))
-            title, sep, _ = text.partition("\n")
-            title_match = bool(sep and set(terms) & set(words(title)))
-            scores.append(coverage + 0.2 * exact + 0.1 * title_match / max(1, len(words(title))) + min(density, 8) * 0.005)
-        cutoff = 0.5
-    return [passages[i] for i in np.argsort(-np.array(scores), kind="stable")
-            if scores[i] >= cutoff][:3]
+
+    ranked = []
+    for page, text in passages:
+        lexical = keyword_score(text, terms)
+        if key:
+            # A lexical bonus can break close ties without requiring shared vocabulary.
+            similarity = float(cache[text] @ q)
+            score = similarity + 0.18 * min(lexical, 1.3)
+            if similarity < 0.30 or score < 0.46:
+                continue
+        else:
+            score = lexical
+            if score < 0.50:
+                continue
+        ranked.append((score, page, text))
+    ranked.sort(key=lambda hit: -hit[0])
+    hits = []
+    seen = set()
+    for score, page, text in ranked:
+        if key and score < ranked[0][0] - 0.18:
+            break
+        normalized = " ".join(text.casefold().split())
+        if normalized not in seen:
+            hits.append((page, text))
+            seen.add(normalized)
+        if len(hits) == 3:
+            break
+    return hits
 
 
 # Keep source offsets so highlighting never rewrites the quoted text.

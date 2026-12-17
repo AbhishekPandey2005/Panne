@@ -45,14 +45,19 @@ For four or more new texts, Panne tries batches of up to 12. If Param rejects li
 or returns unusable batch data, Panne switches to at most three concurrent single
 requests. The progress bar counts uncached passages. Retry after a rate limit
 to reuse completed work in the same session.
-Large PDFs can take many requests. Cosine similarity ranks passages locally.
-The 0.4 cutoff is provisional. A match may mention the topic without answering.
+Large PDFs can take many requests. Panne filters likely standalone headings and
+page numbers, then combines Param cosine similarity with a local keyword bonus
+for term coverage, phrases and headings. Strong cross-language matches need no
+shared words. The provisional cutoffs are 0.30 for cosine and 0.46 for the
+combined score. Duplicate text and alternatives more than 0.18 behind the best
+score are omitted. These heuristics can miss short unpunctuated answers or
+return passages that only mention the topic.
 Offline mode makes no model calls. No text generation or OCR.
 
 ## Evaluation
 
 Streamlit upload and offline search on the four-page Embeddathon 2026 brief
-produced 22 passages. After tuning on these examples, all four top results
+produced 23 passages. After tuning on these examples, all four top results
 contained the answer (winning rules p. 4, first prize p. 4, submissions close p. 3, eligibility
 p. 2). A weather forecast query returned no match. This small development
 check does not measure general accuracy.

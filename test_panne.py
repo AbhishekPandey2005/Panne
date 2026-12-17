@@ -2,10 +2,20 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from panne import answer_span, content_lines, extract, page_text, search, search_query
 
 
 class PaperTests(unittest.TestCase):
+    def test_question_with_distracting_section_titles(self):
+        question = "What is the problem statement here?"
+        titles = [(30, "Scenario evaluation"), (35, "Scenario evaluation"), (14, "Motivation")]
+        self.assertFalse(search(titles, question, "dummy"))
+        hits = search(titles + self.passages, question)
+        self.assertEqual(hits[0][0], 8)
+        self.assertIn("Rural bus passengers", hits[0][1])
+
     question = "What is the main problem solved in this paper?"
 
     @classmethod
@@ -64,6 +74,18 @@ class ExtractionTests(unittest.TestCase):
 
 
 class SearchTests(unittest.TestCase):
+    def test_hybrid_prefers_specific_language_and_removes_weak_matches(self):
+        question = "When does registration close?"
+        broad = "Applications are accepted online."
+        direct = "Registration closes on Friday."
+        weak = "The cafeteria is upstairs."
+        def vector(score):
+            return np.array([score, (1 - score**2)**0.5])
+        cache = {question: vector(1), broad: vector(.78), direct: vector(.74), weak: vector(.42)}
+        hits = search([(1, broad), (2, direct), (3, weak), (4, direct)], question, "dummy", cache)
+        self.assertEqual(hits, [(2, direct), (1, broad)])
+        self.assertFalse(search([(3, weak)], question, "dummy", cache))
+
     def test_highlight_keeps_row_and_decimal(self):
         passage = "Results\nFirst: 9.50 points\nSecond: 8.75 points"
         start, end = answer_span(passage, "second")
@@ -135,7 +157,7 @@ class LargePaperTests(unittest.TestCase):
             return response
 
         post.side_effect = respond
-        passages = [(i, str(i)) for i in range(1, 146)] + [(146, "target")]
+        passages = [(i, f"Seats: {i}") for i in range(1, 146)] + [(146, "target")]
         updates = []
         cache = {}
         for _ in range(2):
@@ -157,7 +179,7 @@ class LargePaperTests(unittest.TestCase):
 
         post.side_effect = respond
         cache = {}
-        passages = [(i, str(i)) for i in range(5)]
+        passages = [(i, f"Seats: {i}") for i in range(5)]
         self.assertTrue(search(passages, "query", "dummy", cache))
         self.assertFalse(search(passages, "other", "dummy", cache))
         self.assertEqual(post.call_count, 8)
