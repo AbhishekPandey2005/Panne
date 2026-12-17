@@ -69,3 +69,37 @@ solved in this paper?” the offline app highlighted section 3.2's first sentenc
 page 8 (printed page 5), skipping both contents pages and the chapter divider.
 Live multilingual highlighting still needs verification. With a key, try “पहला पुरस्कार कितना है?”
 and check for ₹1,00,000 on page 4.
+
+## Challenge Lab
+
+Open Search settings, enter the team Param key and enable multilingual search.
+Choose Challenge Lab, select a level and click Run challenge. All scores come from
+the same Param endpoint described above. The lab sends input texts for the chosen
+exercise only, using the same batching and session cache. It uses no other model.
+
+| Points | Exercise and Param inputs | What to show |
+| --- | --- | --- |
+| 10 | One word and one paragraph | Compare the two measured vector lengths. |
+| 25 | Six translations about cricket | Heatmap and all 15 unique pairs ranked by cosine similarity. |
+| 40 | Four editable sentences | Minimum average similarity to the other three, with ties shown. |
+| 60 | PDF passages and a question | Upload the Embeddathon brief and ask “पहला पुरस्कार कितना है?” Show the three highest cosine scores and pages. |
+| 100 | Six original descriptions of Indian student services and a question | Demonstrate cross-language portal matching with official links. |
+
+The 60-point exercise returns up to three passages by raw similarity, without
+the main app's relevance threshold. To reuse document vectors after a restart,
+enable saving on your own computer. Reopen the same PDF with saving enabled.
+The app reads NumPy arrays from the ignored .panne-cache folder. Delete this
+folder to remove saved vectors. Questions and keys are not written there.
+
+### Two-minute demo
+
+- 0–20 seconds. A student needs funding and knows how to describe it in Hindi.
+- 20–60 seconds. Run the default Hindi query and check whether the National
+  Scholarship Portal appears first. Show the English descriptions and links.
+- 60–100 seconds. Paste the Tamil textbook question from the demo panel.
+  Check the rank of ePathshala and compare it with DIKSHA.
+- 100–120 seconds. Explain that Param compares each question with six curated
+  resources. Students verify the result on the official site.
+
+The leaderboard and service matches must be measured with a live team key.
+The included tests use controlled vectors to check ranking and restart behavior.

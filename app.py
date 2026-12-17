@@ -7,6 +7,7 @@ from pathlib import Path
 import streamlit as st
 from dotenv import load_dotenv
 
+from lab import run_lab
 from panne import answer_span, extract, search, search_query
 from time import perf_counter
 
@@ -77,6 +78,12 @@ with st.container(horizontal=True, vertical_alignment="center"):
             key = ""
 
 state = st.session_state
+view = st.segmented_control("Workspace", ["PDF search", "Challenge Lab"],
+                            default="PDF search", label_visibility="collapsed")
+if view == "Challenge Lab":
+    run_lab(key)
+    st.stop()
+
 if "doc" not in state:
     st.html(f"""
     <div class="hero"><strong>Ask your PDF.<br><em>Find the page.</em></strong>

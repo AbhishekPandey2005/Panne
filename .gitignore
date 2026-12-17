@@ -3,3 +3,4 @@
 __pycache__/
 *.pdf
 .streamlit/secrets.toml
+.panne-cache/
